@@ -1,0 +1,45 @@
+# Python cache / build
+__pycache__/
+*.py[cod]
+*.so
+*.egg-info/
+build/
+dist/
+.ipynb_checkpoints/
+.pytest_cache/
+
+# Environments and editors
+.env
+.venv/
+venv/
+env/
+.idea/
+.vscode/
+.DS_Store
+
+# Data splits (keep only the empty folder)
+split/*
+!split/.gitkeep
+
+# Logs, error logs and run outputs
+*.log
+*.err
+*.out
+nohup.out
+logs/
+log/
+results/
+checkpoints/
+outputs/
+wandb/
+ray_results/
+core.*
+
+# Model weights and pickled results
+*.pth
+*.pt
+*.ckpt
+*.pkl
+
+# Manuscript (not distributed with the code)
+ITADAF.pdf

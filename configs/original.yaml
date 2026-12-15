@@ -1,0 +1,108 @@
+seed: 1234
+cnn: ResNet34                 # ResNet18 | ResNet34 | ResNet50 (ImageNet-pretrained)
+
+paths:
+  split_dir: split                          # split_*.pkl files
+  output_dir: /workspace/data/ITADAF        # checkpoints/, results/, log/, logs/
+  experiment_tag: v1                   # sub-folder of results/ and checkpoints/adapt/
+
+fixes:
+  sampler_label: true         # 1. thyroid: balance labeled-target batches on the label being trained (original: always Red_conj_MG)
+  class_weights: true         # 2. class weights looked up by class (original: by value_counts() rank, inverted if class 1 is the majority)
+  exclude_labeled: true       # 3. CLUE queries only unlabeled samples (original: could re-pick samples labeled in earlier steps)
+  cumulative_rounds: false    # 4. false: every candidate labels R = 1/num_rounds of the unlabeled pool (paper, Algorithm 1); true: candidate r labels r x R
+
+data:
+  image_size: 224
+  num_workers: 4
+  rotation: 15                # RandomRotation (deg): source training + train-set evaluation in DA rounds
+  strategy_rotation: 5        # RandomRotation (deg): labeled/unlabeled target loaders and CLUE query
+  num_streams: 5              # target streams per run: 0..3 arrive over time, the last one is the final test set
+
+# Step 0 - supervised training on the source domain
+source:
+  num_runs: 10
+  batch_size: 16
+  epochs: 10
+  lr: 5.0e-6
+  weight_decay: 0.1
+  t_max: 10                   # CosineAnnealingLR period in epochs; null = epochs (one decay over the training)
+  eta_min: 0.0                # final LR (paper, Table 3: T_max = 10, eta_min = 0)
+
+# Steps 1..n - active domain adaptation on the target stream
+adapt:
+  mode: iterative             # iterative: one step per stream | non-iterative: streams 0..3 merged into one step
+  num_runs: 10
+  batch_size: 16
+  epochs: 10
+  lr: 5.0e-6
+  weight_decay: 1.0e-5
+  t_max: 10
+  eta_min: 0.0                # final LR (paper, Table 3)
+  da_strat: mme_f1            # mme_f1 | mme | dann | ft | allft
+  al_strat: CLUE
+  num_rounds: 10              # active learning rounds per step (run in parallel with Ray, one GPU each)
+  sampling: weighted          # labeled target loader: weighted | random | oversample
+  train_ratio: 0.75           # train/val split of the target pool at every step
+  src_sup_wt: 0.1             # source supervised loss weight
+  unsup_wt: 1.0               # MME adversarial entropy / DANN domain loss weight
+  cent_wt: 1.0                # DANN conditional entropy weight
+  clue_softmax_t: 1.0         # CLUE softmax temperature
+
+# Split generation for colon / colon_binary / fundus (thyroid splits are provided)
+splits:
+  num_runs: 30
+  train_ratio: 0.7
+  val_ratio: 0.1
+  test_ratio: 0.2
+  base_seed: 42
+
+# Selection metric: accuracy | f1 | sensitivity | specificity | ppv | npv | negative_f1 | macro_f1 | micro_f1 | weighted_f1
+# It picks the best epoch/round/model, and the F1 loss optimises the negative class when it is negative_f1.
+datasets:
+  thyroid:                    # TAO activity: DSLR (source) -> smartphone stream (target), one binary task per label
+    num_classes: 2
+    image_dir: /workspace/data/eye_disease_new/image_new                 # DSLR/{eye,eyelid}/, Smartphone/{eye,eyelid}/
+    source_labels: /workspace/data/eye_disease_new/1020_CAS_Label.xlsx   # DSLR labels
+    target_labels: /workspace/data/eye_disease_new/100_CAS_Label.xlsx    # smartphone labels
+    labels: [Red_lid_MG, Red_conj_MG, Swl_crncl_MG, Swl_lid_MG, Swl_conj_MG]
+    label_order: [1, 2, 4, 0, 3]
+    regions: {eye: [1, 2, 4], eyelid: [0, 3]}
+    metric: f1
+    metric_per_label: {3: negative_f1}
+    source_split: split_1020_random.pkl
+    target_split: split_pair_iter_win_{label_idx}.pkl
+
+  colon_binary:               # EBHI-Seg (source) -> Chaoyang (target), normal vs. abnormal
+    num_classes: 2
+    class_names: [Normal, Abnormal]
+    source_root: /workspace/data/colon/EBHI-SEG   # <class>/image/*.png
+    target_root: /workspace/data/colon/Chaoyang   # train.json, test.json + images
+    source_classes: {Normal: 0, Adenocarcinoma: 1, Polyp: 1, Low-grade IN: 1, High-grade IN: 1, Serrated adenoma: 1}
+    target_classes: {0: 0, 1: 1, 2: 1, 3: 1}
+    metric: f1
+    source_split: split_colon_binary_source_random.pkl
+    target_split: split_colon_binary_target_iter_random.pkl
+
+  fundus:                     # Tianchi (source) -> BiDR (target), no DR vs. DR
+    num_classes: 2
+    class_names: [No DR, DR]
+    source_root: /workspace/data/fundus/Tianchi   # 0/ .. 4/ (DR grade folders)
+    target_root: /workspace/data/fundus/BiDR      # {train,test,valid}/{No_DR,DR}/
+    source_classes: {0: 0, 1: 1, 2: 1, 3: 1, 4: 1}
+    target_classes: {No_DR: 0, DR: 1}
+    target_subsets: [train, test, valid]
+    metric: f1                # c* = 1 (DR / Abnormal, the minority class), paper Section 4.2
+    source_split: split_fundus_source_random.pkl
+    target_split: split_fundus_target_iter_random.pkl
+
+  colon:                      # 3-class colon variant (not used in the paper)
+    num_classes: 3
+    class_names: [Normal, Adenocarcinoma, Other diseases]
+    source_root: /workspace/data/colon/EBHI-SEG
+    target_root: /workspace/data/colon/Chaoyang
+    source_classes: {Normal: 0, Adenocarcinoma: 1, Polyp: 1, Low-grade IN: 2, High-grade IN: 2, Serrated adenoma: 2}
+    target_classes: {0: 0, 1: 2, 2: 1, 3: 2}
+    metric: macro_f1
+    source_split: split_colon_source_random.pkl
+    target_split: split_colon_target_iter_random.pkl
